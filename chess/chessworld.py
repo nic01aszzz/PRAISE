@@ -1,24 +1,3 @@
-"""
-Entorno: 
-Totalmente observable: el agente puede ver todo el tablero.
-Discreto: hay un número finito de acciones posibles para el agente. 
-Estático?: mientras el agente piensa su jugada, el tablero no se mueve.
-Estocástico: el movimiento del jugador aporta aleatoridad.
-
-
-Se tiene un tablero (matriz 8x8) con una posición inicial predeterminada, con las casillas nombradas 
-(nomenclatura estándar).
-Hay piezas, cada una con su comportamiento específico. 
-La idea es que el jugador juega contra el agente. 
-
-TO-DO list:
-- Implementar FREESTYLE CHESS
-- Implementar tiempo
-- Implementar función de evaluación (en principio, que cuente material, vea la actividad de las piezas)
-- Ahondar en lo de que puedan ser 2 agentes conectados a un sv
-- Algoritmos de búsqueda para los movs
-- Agregar el resto de actuadores (no importa que no se llamen en el código)
-"""
 from statebuffer import IStateBuffer
 from environments import SimulatedEnvironment
 import random
@@ -71,6 +50,9 @@ class chessPiece:
                     if self.check_legal([nueva_col, nueva_fila], tablero):
                         destino = self.letras[nueva_col] + self.numeros[nueva_fila]
                         moves.append(destino)
+
+                        if tablero.get(destino) is not None:
+                            break
                     else:
                         break
                         
@@ -253,7 +235,6 @@ class King(chessPiece):
         return moves
 
 class chessEnv(SimulatedEnvironment):
-   
     #Este diccionario es simplemente para ayudar despues con los movimientos, lo pongo como una variable
     #acá porque lo van a usar todos los tableros que se hagan. El punto es: a1: [0,0], a2: [0,1], etc.
     #Nota a futuro: esto devuelve fila,columna
@@ -303,6 +284,7 @@ class chessEnv(SimulatedEnvironment):
         self._tableroCoordenadas = chessEnv.mapeoCoordenadas
         self._agents = []
         self._agents_colors = {}
+        self._move_history = []
 
 
     #falta parte de enroque
@@ -376,7 +358,6 @@ class chessEnv(SimulatedEnvironment):
 
         for pos, pieza in tablero.items():
             if pieza is not None:
-                # Usamos type().__name__ para evitar imports circulares
                 if type(pieza).__name__ == "King" and pieza.color == color_rey:
                     king_pos = pos
                     break
@@ -455,15 +436,6 @@ class chessEnv(SimulatedEnvironment):
 
     #es medio el "arbitro" esta funcion
     def get_game_status(self):
-        """
-        El juego solo tiene 5 estados posibles:
-        - En progreso (in_progress)
-        - Ganaron blancas (white_won)
-        - Ganaron negras (black_won)
-        - Rey ahogado (stalemate)
-        - Empate por 50 jugadas (draw_by_50_moves)
-        """
-        
         if self._game_info["fifty_move_clock"] >= 100:
             return "draw_by_50_moves"
         
@@ -474,7 +446,7 @@ class chessEnv(SimulatedEnvironment):
         
         ep_target = self._game_info["en_passant_target"]
 
-        # Verificamos estados finales
+        #verificamos estados finales
         if chessEnv.check_mate(turn, self._tablero, ep_target):
             if turn == white_color:
                 return "black_won"
@@ -485,7 +457,7 @@ class chessEnv(SimulatedEnvironment):
         else:
             return "in_progress"
     
-    def _handle_move(self, agent_id: int, origen, destino: str, move_counter: str) -> None:
+    def _handle_move(self, agent_id: int, origen, destino, promocion: str) -> None:
         #validamos que hayan entrado dos argumentos
         if not origen or not destino:
             print(f"Error: Invalid Movement {origen}->{destino}")
@@ -498,10 +470,6 @@ class chessEnv(SimulatedEnvironment):
         if agent_color != turn_color:
             print("El agente intentó mover cuando no era su turno")
             return 
-
-        if move_counter != self._game_info["move_counter"]:
-            print("El agente intentó mover pensando en un move_counter distinto")
-            return
         
         flag_ep = False
 
@@ -546,6 +514,14 @@ class chessEnv(SimulatedEnvironment):
             #hago el movimiento
             self.make_mov(origen, destino)
 
+
+            #logica coronacion
+            if type(pieza).__name__ == "Pawn":
+                if (agent_color == white_color and destino[1] == '8') or (agent_color == black_color and destino[1] == '1'):
+                    clases_promocion = {'q': Queen, 'r': Rook, 'b': Bishop, 'n': Knight}
+                    clase_elegida = clases_promocion.get(promocion, Queen) 
+                    self._tablero[destino] = clase_elegida(agent_color)
+
             if castle_check:
                 fila = origen[1]
                 # enroque corto (torre de h a f)
@@ -575,8 +551,8 @@ class chessEnv(SimulatedEnvironment):
             
             status = self.get_game_status()
             if status != "in_progress":
-                #ver que hacer
                 print(f"Game ended! Final status: {status}!")
+            self._move_history.append(f"{agent_color}: {origen} -> {destino}")
         else:
             print(f"Invalid movement: {origen} to {destino}")
 
@@ -615,7 +591,7 @@ class chessEnv(SimulatedEnvironment):
             return
         
         action_methods = {
-            "move": (self._handle_move, ["origen", "destino", "move_counter"])
+            "move": (self._handle_move, ["origen", "destino", "promocion"])
         }
 
         action_info = action_methods.get(action_name)
@@ -656,3 +632,5 @@ class chessEnv(SimulatedEnvironment):
             
             statebuffer.update(datos_juego)
 
+    def get_move_history(self):
+            return self._move_history

@@ -2,83 +2,124 @@ from .chessworld import chessEnv, white_color, black_color
 from .chessagent import ChessAgent, ChessHuman
 from statebuffer import StateBuffer 
 from .chessrenderers import ConsoleRenderer, PygameRenderer 
+from .chessstrategies import RandomStrategy, GreedyStrategy
 import uuid
 import random
 import time
 import threading
 import queue
 
+def agent_thread_worker(jugador, env):
+    while True:
+        status = env.get_game_status()
+        if status != "in_progress":
+            break
+        
+        resultado = jugador.behave()
+        if resultado is False: 
+            break
+        time.sleep(0.05)
+
+def renderer_thread_worker(renderer, env):
+    while True:
+        status = env.get_game_status()
+        if status != "in_progress":
+            renderer.render()
+            break
+            
+        renderer.render()
+        time.sleep(0.1)
+
 agent_finished_flag = False
 event_render_ready = threading.Event()
 
 def mainConsoleRenderer(env, modo):
     jugadores = []
+    renderers = []
+    print_lock = threading.Lock()
 
     if modo == "1":
-        # Humano vs Humano
-        blanco = ChessHuman(env, None)
-        negro = ChessHuman(env, None)
+        q_blanco = queue.Queue()
+        q_negro = queue.Queue()
+        
+        blanco = ChessHuman(env, q_blanco)
+        negro = ChessHuman(env, q_negro)
         env._agents_colors[blanco.id] = white_color
         env._agents_colors[negro.id] = black_color
         
+        ren_blanco = ConsoleRenderer(print_lock, white_color, q_blanco)
+        ren_blanco.observe(blanco.buffer)
+        ren_negro = ConsoleRenderer(print_lock, black_color, q_negro)
+        ren_negro.observe(negro.buffer)
+        
         jugadores.extend([blanco, negro])
-        print("\nJuego comenzado: Humano (Blanco) vs Humano (Negro)!")
+        renderers.extend([ren_blanco, ren_negro])
 
     elif modo == "2":
-        # Humano vs IA
-        humano = ChessHuman(env, None)
-        agente = ChessAgent(env)
+        q_humano = queue.Queue()
         
         eleccion = random.randint(1, 2)
         color_humano = white_color if eleccion == 1 else black_color
         color_agente = black_color if eleccion == 1 else white_color
         
+        humano = ChessHuman(env, q_humano)
+        agente = ChessAgent(env)
+        
         env._agents_colors[humano.id] = color_humano
         env._agents_colors[agente.id] = color_agente
         
+        ren_humano = ConsoleRenderer(print_lock, color_humano, q_humano)
+        ren_humano.observe(humano.buffer)
+        
         jugadores.extend([humano, agente])
-        print(f"\nJuego comenzado: Humano ({color_humano}) vs Agente ({color_agente})!")
+        renderers.append(ren_humano)
 
     elif modo == "3":
-        # IA vs IA
-        agente_blanco = ChessAgent(env)
-        agente_negro = ChessAgent(env)
+        agente_blanco = ChessAgent(env, strategy=GreedyStrategy())
+        agente_negro = ChessAgent(env, strategy=RandomStrategy())
         env._agents_colors[agente_blanco.id] = white_color
         env._agents_colors[agente_negro.id] = black_color
         
+        espectador_id = uuid.uuid1().int
+        env.add(espectador_id)
+        buffer_espectador = StateBuffer(espectador_id, env)
+        
+        ren_espectador = ConsoleRenderer(print_lock)
+        ren_espectador.observe(buffer_espectador)
+        
         jugadores.extend([agente_blanco, agente_negro])
-        print("\nJuego comenzado: IA (Blanco) vs IA (Negro)!")
+        renderers.append(ren_espectador)
 
-    # Buffer independiente para renderizar
-    arbitro_id = uuid.uuid1().int
-    env.add(arbitro_id)
-    buffer = StateBuffer(arbitro_id, env)
-    
-    renderer = ConsoleRenderer()
-    renderer.observe(buffer)
     env._update_statebuffers()
     
-    print("Para mover, primero ingrese la casilla de origen y luego la de destino (ejemplo, e2 - enter - e4)")
-    print("Para salir, ingrese exit")
+    hilos_ren = []
+    
+    for ren in renderers:
+        t_ren = threading.Thread(target=renderer_thread_worker, args=(ren, env), daemon=True)
+        hilos_ren.append(t_ren)
+        t_ren.start()
+        
+    for jug in jugadores:
+        t_jug = threading.Thread(target=agent_thread_worker, args=(jug, env), daemon=True)
+        t_jug.start()
 
     while True:
-        renderer.render()
-        state_actual = buffer.state
-
-        status = state_actual["status"]
+        status = env.get_game_status()
         if status != "in_progress":
-            print(f"\nJuego terminado como: {status}!")
+            for t_ren in hilos_ren:
+                t_ren.join()
+            env._update_statebuffers()
+            for ren in renderers:
+                ren.render()
             break
+        
+        time.sleep(1)
 
-        print(f"Movimiento #: {env._game_info['move_counter']}")
-
-        for jugador in jugadores:
-            if isinstance(jugador, ChessAgent):
-                time.sleep(0.5) 
-            
-            resultado = jugador.behave()
-            if resultado is False:
-                return
+    print("Historial de Movimientos:")
+    mov_counter = 1
+    for mov in env.get_move_history():
+        print(mov_counter, mov)
+        mov_counter += 1
 
 def mainPygameRenderer(env, modo):
     global agent_finished_flag
@@ -151,7 +192,6 @@ def game_logic_thread_pygame(env, jugadores):
     while True:
         status = env.get_game_status()
         if status != "in_progress":
-            print(f"\nJuego terminado como: {status}")
             break
 
         for jugador in lista_jugadores:
@@ -172,7 +212,6 @@ def main():
     print("3. IA vs IA")
     modo = input("Seleccione modo (1/2/3): ").strip()
     
-    modo_grafico = input("¿Jugar en consola (1) o con interfaz gráfica (2)? ").strip()
 
     tipo_tablero = input("¿Desea comenzar una partida nueva (1) o cargar un tablero desde FEN (2)? ").strip()
     if tipo_tablero == "2":
@@ -184,10 +223,9 @@ def main():
             print(f"Error al cargar FEN: {e}")
             print("Se jugará con el tablero estándar.")
 
-    if modo_grafico == "1":
-        mainConsoleRenderer(env, modo) 
-    else:
-        mainPygameRenderer(env, modo)
+
+    mainConsoleRenderer(env, modo) 
  
 if __name__ == "__main__":
     main()
+

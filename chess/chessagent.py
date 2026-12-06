@@ -6,6 +6,8 @@ import random
 import time
 from .chessworld import chessEnv
 import queue
+from statebuffer import StateBuffer
+from .chessstrategies import RandomStrategy
 
 #sensor que le brinda al agente el tablero
 class BoardSensor(SimulatedSensor):
@@ -43,49 +45,19 @@ class MoveCounterSensor(SimulatedSensor):
 
 #la unica accion que va a tener el agente es mover. No va a poder pedir ni aceptar tablas ni rendirse.
 class MoverActuator(SimulatedActuator):
-    def act(self, origen, destino, move_counter):
-        request_info = {"origen": origen, "destino": destino, "move_counter": move_counter}
+    def act(self, origen, destino, promocion=None):
+        request_info = {"origen": origen, "destino": destino, "promocion": promocion}
         self._env.take_action(self._agent.id, "move", request_info)
 
 class ChessAgent(Agent):
-    #la funcion general del agente. en base a la informacion que percibe, toma los posibles movimientos y realiza uno
-    #al azar
-    def function(self, percept):
-        action = {}
-        my_color = percept["color_sensor"]
-        my_board = percept["board_sensor"] 
-        #game_state = percept["game_state_sensor"]
-        #ver como implementar lo de arriba
-        target_ep = percept["en_passant_sensor"]
-        turn_color = percept["turn_sensor"]
-        move_counter = percept["move_counter_sensor"]
-        valid_moves = [] 
-
-        #cambiar esto despues para cuando se implemente lógica mas compleja
-        if my_color != turn_color:
-            return action
-
-        for pos_origen, pieza in my_board.items():
-            if pieza is not None and pieza.color == my_color:
-                if type(pieza).__name__ == "Pawn":
-                    possible_moves = pieza.legal_moves(pos_origen, my_board, target_ep)
-                else:
-                    possible_moves = pieza.legal_moves(pos_origen, my_board)
-                
-                for pos_destino in possible_moves:
-                    if chessEnv.safe_movement(pos_origen, pos_destino, my_color, my_board):
-                        valid_moves.append((pos_origen, pos_destino))
-                        
-        if valid_moves:
-            move = random.choice(valid_moves)
-            action["name"] = "move"
-            action["params"] = {"origen": move[0], "destino": move[1], "move_counter": move_counter}
-        return action
-
-    
-    def __init__(self, env: SimulatedEnvironment):
+    def __init__(self, env: SimulatedEnvironment, strategy=None):
         super().__init__()
+        self._env = env
         env.add(self.id)
+
+        self.strategy = strategy if strategy else RandomStrategy()
+        
+        self.buffer = StateBuffer(self.id, env)
 
         mover = MoverActuator(env)
         mover.agent = self
@@ -115,23 +87,36 @@ class ChessAgent(Agent):
         move_counter_sensor.agent = self
         self.add_sensor("move_counter_sensor", move_counter_sensor)
 
-    #usa los sensores 
     def _perceive(self):
         percept = {}
         for sensor in self._sensors:
             percept[sensor] = self._sensors[sensor].sense()
         return percept
 
-    #en base a lo que percibio, llama a function y le manda la informacion al entorno con su actuador
+    def function(self, percept):
+        action = {}
+        my_color = percept["color_sensor"]
+        my_board = percept["board_sensor"] 
+        target_ep = percept["en_passant_sensor"]
+        turn_color = percept["turn_sensor"]
+
+        if my_color != turn_color:
+            return action
+
+        move = self.strategy.get_best_move(my_board, my_color, target_ep)
+
+        if move:      
+            action["name"] = "move"
+            action["params"] = {"origen": move[0], "destino": move[1], "promocion":move[2]}
+        return action
+
     def _act(self, percept):
         action = self.function(percept)
-        
-        #innecesario esto, pero no está de mas asegurarse que no esté vacio
         if not action:
             return
         
         action_actuators = {
-            "move": (self._actuators["mover"], ["origen", "destino", "move_counter"]),
+            "move": (self._actuators["mover"], ["origen", "destino", "promocion"]),
         }
 
         actuator, expected_params = action_actuators.get(action["name"], (None, None))
@@ -139,9 +124,8 @@ class ChessAgent(Agent):
             args = [action["params"].get(param) for param in expected_params]
             actuator.act(*args)
 
-    #ciclo de percibir y actuar
     def behave(self):
-        time.sleep(0.5)
+        time.sleep(0.5) 
         percept = self._perceive()
         self._act(percept)
 
@@ -150,8 +134,9 @@ class ChessHuman(Agent):
         super().__init__()
         self._env = env
         self.action_queue = action_queue
-
         env.add(self.id)
+        
+        self.buffer = StateBuffer(self.id, env)
 
         mover = MoverActuator(env)
         mover.agent = self
@@ -184,23 +169,23 @@ class ChessHuman(Agent):
         if my_color != turn_color:
             return action
 
-        if self.action_queue: #UI
+        if self.action_queue:
             try:
-                origen, destino = self.action_queue.get_nowait() #devuelve false si esta vacia
+                datos = self.action_queue.get_nowait()
+                if datos[0] == "exit":
+                    action["name"] = "exit"
+                    return action
+                origen, destino, promocion = datos
             except queue.Empty:
                 return action
-        else: #consola
-            origen = input("Origen: ").strip()
-            if origen == "exit":
-                action["name"] = "exit"
-                return action
-            destino = input("Destino: ").strip()
+        else:
+            return action
 
         action["name"] = "move"
         action["params"] = {
             "origen": origen,
             "destino": destino,
-            "move_counter": move_counter
+            "promocion": promocion
         }
         return action
 
@@ -212,7 +197,7 @@ class ChessHuman(Agent):
             return False
 
         action_actuators = {
-            "move": (self._actuators["mover"], ["origen", "destino", "move_counter"])
+            "move": (self._actuators["mover"], ["origen", "destino", "promocion"])
         }
 
         actuator, expected_params = action_actuators.get(action.get("name"), (None, None))
